@@ -337,6 +337,17 @@ function playProgram(program) {
 
     gameFrame.src = program.url;
 }
+    if (activeGameId === program.gameId) {
+        return;
+    }
+
+    activeGameId = program.gameId;
+
+    playerPlaceholder.hidden = true;
+    gameFrame.hidden = false;
+
+    gameFrame.src = program.url;
+}
     gameFrame.addEventListener("load", () => {
     console.log("CoreNet game frame loaded:", gameFrame.src);
 });
