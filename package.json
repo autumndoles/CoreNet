@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",
+    "@turbowarp/packager": "3.14.0",
     "express": "^4.21.2"
   }
 }
