@@ -19,7 +19,8 @@ const CORE_ACCOUNTS_URL =
 
 const CORENET_SESSION_SECRET =
     process.env.CORENET_SESSION_SECRET;
-
+const CORENET_SESSION_SECRET =
+    process.env.CORENET_SESSION_SECRET;
 if (!CORENET_SESSION_SECRET) {
     console.warn(
         "WARNING: CORENET_SESSION_SECRET is not configured."
