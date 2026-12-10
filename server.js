@@ -19,6 +19,7 @@ const CORE_ACCOUNTS_URL =
 
 const CORENET_SESSION_SECRET =
     process.env.CORENET_SESSION_SECRET;
+
 if (!CORENET_SESSION_SECRET) {
     console.warn(
         "WARNING: CORENET_SESSION_SECRET is not configured."
@@ -71,39 +72,72 @@ async function initializeDatabase() {
 }
 
 // =====================================================
-// INITIAL CHANNEL LINEUPS
+// CHANNEL DEFINITIONS
 // =====================================================
 
 const channels = [
     {
         id: 1,
         name: "ARCADE",
-        description: "Classic arcade action",
-        games: [
-            { title: "Game One", url: null },
-            { title: "Game Two", url: null },
-            { title: "Game Three", url: null }
-        ]
+        description: "Classic arcade action"
     },
     {
         id: 2,
         name: "ADVENTURE",
-        description: "Explore new worlds",
-        games: [
-            { title: "Adventure One", url: null },
-            { title: "Adventure Two", url: null }
-        ]
+        description: "Explore new worlds"
     },
     {
         id: 3,
         name: "CHAOS",
-        description: "Anything can happen",
-        games: [
-            { title: "Chaos One", url: null },
-            { title: "Chaos Two", url: null }
-        ]
+        description: "Anything can happen"
     }
 ];
+
+// Normalize values such as "01", "1", or "01 ARCADE".
+function normalizeChannelId(value) {
+    const match = String(value || "").match(/^\s*(\d+)/);
+
+    if (!match) return null;
+
+    return Number(match[1]);
+}
+
+// =====================================================
+// LOAD GAMES FROM TURSO
+// =====================================================
+
+async function getGamesForChannels() {
+    const result = await db.execute(`
+        SELECT id, title, channel
+        FROM games
+        ORDER BY created_at ASC
+    `);
+
+    const gamesByChannel = new Map();
+
+    for (const channel of channels) {
+        gamesByChannel.set(channel.id, []);
+    }
+
+    for (const row of result.rows) {
+        const channelId = normalizeChannelId(row.channel);
+
+        if (!gamesByChannel.has(channelId)) {
+            continue;
+        }
+
+        gamesByChannel.get(channelId).push({
+            id: String(row.id),
+            title: String(row.title),
+            url:
+                "/api/import/games/" +
+                encodeURIComponent(String(row.id)) +
+                "/play"
+        });
+    }
+
+    return gamesByChannel;
+}
 
 // =====================================================
 // SECURE SESSION HELPERS
@@ -154,8 +188,8 @@ function verifySession(token) {
     if (
         actualSignature.length !== expectedSignature.length ||
         !crypto.timingSafeEqual(
-            actualSignature,
-            expectedSignature
+            expectedSignature,
+            actualSignature
         )
     ) {
         return null;
@@ -213,6 +247,7 @@ function getAuthenticatedUser(req) {
     const token = getCookie(req, "corenet_session");
     return verifySession(token);
 }
+
 // =====================================================
 // GAME IMPORTER
 // =====================================================
@@ -226,27 +261,41 @@ app.use(
         getAuthenticatedUser
     })
 );
+
 // =====================================================
 // SCHEDULE ENGINE
 // =====================================================
 
-function getCurrentProgram(channel, now) {
+function getCurrentProgram(channel, games, now) {
     const slot = Math.floor(now / ROTATION_LENGTH);
-    const gameIndex = slot % channel.games.length;
 
     const startTime = slot * ROTATION_LENGTH;
     const endTime = startTime + ROTATION_LENGTH;
 
-    const game = channel.games[gameIndex];
+    if (!games || games.length === 0) {
+        return {
+            title: "NO PROGRAM SCHEDULED",
+            url: null,
+            gameId: null,
+            startsAt: new Date(startTime).toISOString(),
+            endsAt: new Date(endTime).toISOString(),
+            nextGame: "NO UPCOMING PROGRAM"
+        };
+    }
+
+    const gameIndex = slot % games.length;
+    const game = games[gameIndex];
+    const nextGame = games[
+        (gameIndex + 1) % games.length
+    ];
 
     return {
         title: game.title,
         url: game.url,
+        gameId: game.id,
         startsAt: new Date(startTime).toISOString(),
         endsAt: new Date(endTime).toISOString(),
-        nextGame: channel.games[
-            (gameIndex + 1) % channel.games.length
-        ].title
+        nextGame: nextGame.title
     };
 }
 
@@ -383,54 +432,82 @@ app.get("/api/health", (req, res) => {
 // API: CHANNEL GUIDE
 // =====================================================
 
-app.get("/api/channels", (req, res) => {
-    const now = Date.now();
+app.get("/api/channels", async (req, res) => {
+    try {
+        const now = Date.now();
+        const gamesByChannel = await getGamesForChannels();
 
-    const result = channels.map(channel => ({
-        id: channel.id,
-        name: channel.name,
-        description: channel.description,
-        currentProgram: getCurrentProgram(channel, now)
-    }));
+        const result = channels.map(channel => ({
+            id: channel.id,
+            name: channel.name,
+            description: channel.description,
+            currentProgram: getCurrentProgram(
+                channel,
+                gamesByChannel.get(channel.id),
+                now
+            )
+        }));
 
-    res.json({
-        success: true,
-        serverTime: new Date(now).toISOString(),
-        rotationMinutes: 30,
-        channels: result
-    });
+        res.json({
+            success: true,
+            serverTime: new Date(now).toISOString(),
+            rotationMinutes: 30,
+            channels: result
+        });
+
+    } catch (error) {
+        console.error("Channel guide error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to load the channel guide."
+        });
+    }
 });
 
 // =====================================================
 // API: INDIVIDUAL CHANNEL
 // =====================================================
 
-app.get("/api/channels/:id", (req, res) => {
-    const channelId = Number(req.params.id);
+app.get("/api/channels/:id", async (req, res) => {
+    try {
+        const channelId = Number(req.params.id);
 
-    const channel = channels.find(
-        item => item.id === channelId
-    );
+        const channel = channels.find(
+            item => item.id === channelId
+        );
 
-    if (!channel) {
-        return res.status(404).json({
+        if (!channel) {
+            return res.status(404).json({
+                success: false,
+                message: "Channel not found."
+            });
+        }
+
+        const gamesByChannel = await getGamesForChannels();
+
+        res.json({
+            success: true,
+            channel: {
+                id: channel.id,
+                name: channel.name,
+                description: channel.description,
+                currentProgram: getCurrentProgram(
+                    channel,
+                    gamesByChannel.get(channel.id),
+                    Date.now()
+                )
+            }
+        });
+
+    } catch (error) {
+        console.error("Individual channel error:", error);
+
+        res.status(500).json({
             success: false,
-            message: "Channel not found."
+            message: "Unable to load this channel."
         });
     }
-
-    res.json({
-        success: true,
-        channel: {
-            id: channel.id,
-            name: channel.name,
-            description: channel.description,
-            currentProgram: getCurrentProgram(
-                channel,
-                Date.now()
-            )
-        }
-    });
 });
 
 // =====================================================
@@ -460,6 +537,7 @@ async function startServer() {
             console.log("Channel rotation: 30 minutes");
             console.log("Authentication: enabled");
             console.log("Database: connected");
+            console.log("Dynamic game lineup: enabled");
             console.log("API: /api/health");
             console.log("API: /api/channels");
             console.log("--------------------------------");
