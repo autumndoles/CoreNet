@@ -1,0 +1,76 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CoreNet - Game Manager</title>
+    <link rel="stylesheet" href="manage.css">
+</head>
+<body>
+    <header class="topbar">
+        <a href="/" class="logo">CORENET<span>+</span></a>
+        <div class="admin-label">ADMIN CONTROL</div>
+    </header>
+
+    <main class="container">
+        <div class="page-heading">
+            <div class="eyebrow">CORENET BROADCAST SYSTEM</div>
+            <h1>GAME MANAGER</h1>
+            <p>Import and manage games across your channels.</p>
+        </div>
+
+        <section class="panel">
+            <div class="panel-heading">
+                <span>01 / IMPORT GAME</span>
+                <span class="status">READY</span>
+            </div>
+
+            <form id="importForm">
+                <label for="scratchUrl">SCRATCH PROJECT URL</label>
+                <input
+                    id="scratchUrl"
+                    type="url"
+                    placeholder="https://scratch.mit.edu/projects/..."
+                    required
+                >
+
+                <label for="channel">DESTINATION CHANNEL</label>
+                <select id="channel">
+                    <option value="01">01 - ARCADE</option>
+                    <option value="02">02 - ADVENTURE</option>
+                    <option value="03">03 - CHAOS</option>
+                </select>
+
+                <button type="submit" id="importButton">
+                    IMPORT GAME
+                </button>
+            </form>
+
+            <div id="importStatus" class="message">
+                Awaiting project URL.
+            </div>
+        </section>
+
+        <section class="panel">
+            <div class="panel-heading">
+                <span>02 / GAME LIBRARY</span>
+                <button id="refreshButton" class="small-button">
+                    REFRESH
+                </button>
+            </div>
+
+            <div id="gameList">
+                <p class="muted">Loading game library...</p>
+            </div>
+        </section>
+
+        <footer>
+            CORENET BROADCAST MANAGEMENT SYSTEM<br>
+            TUNE IN. PLAY ON.
+        </footer>
+    </main>
+
+    <script src="manage.js"></script>
+</body>
+</html>
