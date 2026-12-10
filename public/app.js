@@ -111,10 +111,15 @@ async function completeHandoff() {
 
     const remainingQuery = params.toString();
 
-    const cleanURL =
-        window.location.pathname +
-        (remainingQuery ? `?${remainingQuery}` : "") +
-        window.location.hash;
+ const cleanURL = new URL(window.location.href);
+
+cleanURL.searchParams.delete("handoff");
+
+window.history.replaceState(
+    {},
+    document.title,
+    cleanURL.pathname + cleanURL.search + cleanURL.hash
+);
 
     window.history.replaceState({}, document.title, cleanURL);
 
