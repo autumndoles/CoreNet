@@ -1,0 +1,146 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#080e19">
+    <title>CoreNet - Tune in. Play on.</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-mark">C</span>
+            <div>
+                <h1>CORENET</h1>
+                <p>TUNE IN. PLAY ON.</p>
+            </div>
+        </div>
+
+        <div class="header-right">
+            <div class="connection">
+                <span class="status-dot"></span>
+                SYSTEM ONLINE
+            </div>
+            <button id="signInButton" class="sign-in">SIGN IN</button>
+        </div>
+    </header>
+
+    <main>
+        <section class="welcome">
+            <div>
+                <p class="eyebrow">YOUR ENTERTAINMENT NETWORK</p>
+                <h2>WHAT'S <span>ON?</span></h2>
+                <p class="welcome-description">
+                    Choose a channel. Find a game. Tune in.
+                </p>
+            </div>
+
+            <div class="clock-panel">
+                <span class="panel-label">NETWORK TIME</span>
+                <strong id="clock">--:--:--</strong>
+                <span id="date">LOADING DATE...</span>
+            </div>
+        </section>
+
+        <section class="guide-section">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">CHANNEL DIRECTORY</p>
+                    <h2>THE GUIDE</h2>
+                </div>
+                <div class="guide-info">
+                    <span class="live-indicator"></span>
+                    LIVE SCHEDULE
+                </div>
+            </div>
+
+            <div class="guide-header">
+                <span>CHANNEL</span>
+                <span>NOW PLAYING</span>
+                <span>NEXT UP</span>
+                <span>STATUS</span>
+            </div>
+
+            <div id="channelList" class="channel-list">
+                <div class="loading">
+                    CONNECTING TO CORENET...
+                </div>
+            </div>
+        </section>
+
+        <section class="player-section" id="playerSection">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">SELECTED BROADCAST</p>
+                    <h2>CHANNEL PLAYER</h2>
+                </div>
+                <button id="closePlayer" class="close-player">
+                    CLOSE PLAYER
+                </button>
+            </div>
+
+            <div class="player-screen">
+                <div class="player-placeholder" id="playerPlaceholder">
+                    <div class="tv-symbol">C</div>
+                    <h3>NO CHANNEL SELECTED</h3>
+                    <p>SELECT A CHANNEL FROM THE GUIDE TO BEGIN.</p>
+                </div>
+
+                <iframe
+                    id="gameFrame"
+                    title="CoreNet game player"
+                    allowfullscreen
+                    hidden>
+                </iframe>
+            </div>
+
+            <div class="player-details">
+                <div>
+                    <span class="panel-label">CURRENT CHANNEL</span>
+                    <strong id="playerChannel">--</strong>
+                </div>
+                <div>
+                    <span class="panel-label">NOW PLAYING</span>
+                    <strong id="playerTitle">NO PROGRAM</strong>
+                </div>
+            </div>
+        </section>
+
+        <section class="network-info">
+            <div class="info-card">
+                <span class="info-icon">01</span>
+                <div>
+                    <h3>ALWAYS SOMETHING ON</h3>
+                    <p>Games rotate automatically every 30 minutes.</p>
+                </div>
+            </div>
+
+            <div class="info-card">
+                <span class="info-icon">02</span>
+                <div>
+                    <h3>YOUR CHANNELS</h3>
+                    <p>Different channels. Different games. One network.</p>
+                </div>
+            </div>
+
+            <div class="info-card">
+                <span class="info-icon">03</span>
+                <div>
+                    <h3>FREE TO PLAY</h3>
+                    <p>CoreNet is a free gaming network.</p>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <div class="footer-brand">CORENET <span>© 2026</span></div>
+        <p>AN INDEPENDENT GAMING NETWORK</p>
+        <p class="footer-status">BROADCASTING FROM THE INTERNET</p>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+</html>
