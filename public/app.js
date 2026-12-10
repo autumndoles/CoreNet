@@ -100,7 +100,6 @@ async function completeHandoff() {
 
     const handoffToken = params.get("handoff");
 
-    const handoffToken = params.get("handoff");
 
     if (!handoffToken) {
         await loadCurrentUser();
