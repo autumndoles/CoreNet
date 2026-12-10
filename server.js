@@ -214,7 +214,19 @@ function getAuthenticatedUser(req) {
     const token = getCookie(req, "corenet_session");
     return verifySession(token);
 }
+// =====================================================
+// GAME IMPORTER
+// =====================================================
 
+const createGameImporter = require("./game-importer");
+
+app.use(
+    "/api/import",
+    createGameImporter({
+        db,
+        getAuthenticatedUser
+    })
+);
 // =====================================================
 // SCHEDULE ENGINE
 // =====================================================
