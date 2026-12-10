@@ -1,444 +1,577 @@
 
-const channelList = document.getElementById("channelList");
+const express = require("express");
+const crypto = require("crypto");
+const Packager = require("@turbowarp/packager");
 
-const clock = document.getElementById("clock");
-const dateDisplay = document.getElementById("date");
+const MAX_PROJECT_SIZE = 40 * 1024 * 1024;
+const MAX_HTML_SIZE = 15 * 1024 * 1024;
 
-const playerSection = document.getElementById("playerSection");
-const playerPlaceholder = document.getElementById("playerPlaceholder");
-const gameFrame = document.getElementById("gameFrame");
+const CHANNELS = ["01", "02", "03"];
 
-const playerChannel = document.getElementById("playerChannel");
-const playerTitle = document.getElementById("playerTitle");
+let importInProgress = false;
 
-const signInButton = document.getElementById("signInButton");
+module.exports = function createGameImporter({
+    db,
+    getAuthenticatedUser,
+    adminUsername = "Austin"
+}) {
+    const router = express.Router();
 
-const CORE_ACCOUNTS_URL =
-    "https://core-accounts.onrender.com";
+    const normalizedAdmin = String(adminUsername)
+        .trim()
+        .toLowerCase();
 
-let selectedChannel = null;
-let refreshInterval = null;
-let currentUser = null;
-let activeGameId = null;
+    // =============================================
+    // AUTHENTICATION
+    // =============================================
 
-// =====================================================
-// CLOCK
-// =====================================================
+    router.use((req, res, next) => {
+        const user = getAuthenticatedUser(req);
 
-function updateClock() {
-    const now = new Date();
-
-    clock.textContent = now.toLocaleTimeString([], {
-        hour12: false
-    });
-
-    dateDisplay.textContent = now.toLocaleDateString([], {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric"
-    }).toUpperCase();
-}
-
-updateClock();
-setInterval(updateClock, 1000);
-
-// =====================================================
-// TIME FORMATTER
-// =====================================================
-
-function formatTime(dateString) {
-    if (!dateString) return "--:--";
-
-    return new Date(dateString).toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit"
-    });
-}
-
-// =====================================================
-// AUTHENTICATION
-// =====================================================
-
-function updateSignInButton() {
-    if (currentUser) {
-        signInButton.textContent =
-            `ACCOUNT: ${currentUser.username}`;
-
-        signInButton.title = "Click to sign out";
-    } else {
-        signInButton.textContent = "SIGN IN";
-        signInButton.title = "Sign in with Core Accounts";
-    }
-}
-
-async function loadCurrentUser() {
-    try {
-        const response = await fetch("/api/auth/me", {
-            credentials: "same-origin"
-        });
-
-        const data = await response.json();
-
-        if (data.success && data.authenticated) {
-            currentUser = data.user;
-        } else {
-            currentUser = null;
+        if (!user) {
+            return res.status(401).json({
+                success: false,
+                message: "You must sign in."
+            });
         }
 
-        updateSignInButton();
+        req.coreUser = user;
+        next();
+    });
 
-    } catch (error) {
-        console.error("Authentication check failed:", error);
-    }
-}
+    function requireAdmin(req, res, next) {
+        const username = String(
+            req.coreUser?.username || ""
+        ).trim().toLowerCase();
 
-async function completeHandoff() {
-    const params = new URLSearchParams(
-        window.location.search
-    );
-
-    const handoffToken = params.get("handoff");
-
-    if (!handoffToken) {
-        await loadCurrentUser();
-        return;
-    }
-
-    const cleanURL = new URL(window.location.href);
-    cleanURL.searchParams.delete("handoff");
-
-    window.history.replaceState(
-        {},
-        document.title,
-        cleanURL.pathname + cleanURL.search + cleanURL.hash
-    );
-
-    try {
-        signInButton.textContent = "SIGNING IN...";
-
-        const response = await fetch("/api/auth/handoff", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                token: handoffToken
-            })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || !data.success) {
-            throw new Error(
-                data.message || "Sign-in failed."
-            );
+        if (!normalizedAdmin || username !== normalizedAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: "Administrator access required."
+            });
         }
 
-        currentUser = data.user;
-        updateSignInButton();
+        next();
+    }
 
-    } catch (error) {
-        console.error("Core Accounts handoff failed:", error);
+    // =============================================
+    // READ LIMITED RESPONSE
+    // =============================================
 
-        currentUser = null;
-        updateSignInButton();
-
-        alert(
-            "CoreNet couldn't complete your sign-in. Please try again."
+    async function readLimited(response, maxSize) {
+        const declaredSize = Number(
+            response.headers.get("content-length")
         );
-    }
-}
 
-async function signOut() {
-    try {
-        await fetch("/api/auth/logout", {
-            method: "POST",
-            credentials: "same-origin"
-        });
-
-        currentUser = null;
-        updateSignInButton();
-
-    } catch (error) {
-        console.error("Sign-out failed:", error);
-        alert("Unable to sign out. Please try again.");
-    }
-}
-
-signInButton.addEventListener("click", async () => {
-    if (currentUser) {
-        if (confirm("Sign out of CoreNet?")) {
-            await signOut();
+        if (
+            Number.isFinite(declaredSize) &&
+            declaredSize > maxSize
+        ) {
+            throw new Error("Downloaded file is too large.");
         }
 
-        return;
+        const chunks = [];
+        let totalSize = 0;
+
+        for await (const chunk of response.body) {
+            totalSize += chunk.length;
+
+            if (totalSize > maxSize) {
+                throw new Error("Downloaded file is too large.");
+            }
+
+            chunks.push(Buffer.from(chunk));
+        }
+
+        return Buffer.concat(chunks);
     }
 
-    window.location.href =
-        `${CORE_ACCOUNTS_URL}/?returnTo=corenet`;
-});
+    // =============================================
+    // SCRATCH URL VALIDATION
+    // =============================================
 
-// =====================================================
-// LOAD CHANNEL GUIDE
-// =====================================================
-
-async function loadChannels() {
-    try {
-        const response = await fetch("/api/channels");
-
-        if (!response.ok) {
-            throw new Error("Unable to load channels.");
+    function getScratchProjectId(value) {
+        if (typeof value !== "string" || value.length > 500) {
+            return null;
         }
 
-        const data = await response.json();
+        try {
+            const url = new URL(value);
 
-        if (!data.success) {
-            throw new Error("Invalid channel response.");
-        }
+            if (
+                url.protocol !== "https:" ||
+                url.hostname !== "scratch.mit.edu" ||
+                url.username ||
+                url.password ||
+                url.port
+            ) {
+                return null;
+            }
 
-        renderChannels(data.channels);
-
-        if (selectedChannel !== null) {
-            const updatedChannel = data.channels.find(
-                channel => channel.id === selectedChannel
+            const match = url.pathname.match(
+                /^\/projects\/(\d+)\/?$/
             );
 
-            if (updatedChannel) {
-                updatePlayerInformation(updatedChannel);
-                syncPlayerProgram(updatedChannel);
+            return match ? match[1] : null;
+
+        } catch {
+            return null;
+        }
+    }
+
+    // =============================================
+    // IMPORT SCRATCH PROJECT
+    // =============================================
+
+    router.post("/scratch", requireAdmin, async (req, res) => {
+        if (importInProgress) {
+            return res.status(429).json({
+                success: false,
+                message: "Another game is currently being imported."
+            });
+        }
+
+        const projectId = getScratchProjectId(req.body?.url);
+        const channel = String(req.body?.channel || "");
+
+        if (!projectId) {
+            return res.status(400).json({
+                success: false,
+                message: "Enter a valid Scratch project URL."
+            });
+        }
+
+        if (!CHANNELS.includes(channel)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid channel."
+            });
+        }
+
+        importInProgress = true;
+
+        try {
+            const existing = await db.execute({
+                sql: `
+                    SELECT id
+                    FROM games
+                    WHERE project_id = ?
+                    LIMIT 1
+                `,
+                args: [projectId]
+            });
+
+            if (existing.rows.length > 0) {
+                return res.status(409).json({
+                    success: false,
+                    message: "This Scratch project has already been imported."
+                });
             }
+
+            const metadataResponse = await fetch(
+                `https://api.scratch.mit.edu/projects/${projectId}`,
+                {
+                    signal: AbortSignal.timeout(15000)
+                }
+            );
+
+            if (!metadataResponse.ok) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Scratch project could not be found or accessed."
+                });
+            }
+
+            const metadataBuffer = await readLimited(
+                metadataResponse,
+                1024 * 1024
+            );
+
+            const metadata = JSON.parse(
+                metadataBuffer.toString("utf8")
+            );
+
+            if (
+                !metadata ||
+                !metadata.project_token ||
+                !metadata.title
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message: "This project is not publicly downloadable."
+                });
+            }
+
+            const title = String(metadata.title).slice(0, 200);
+
+            const downloadURL =
+                `https://projects.scratch.mit.edu/${projectId}` +
+                `?token=${encodeURIComponent(metadata.project_token)}`;
+
+            const projectResponse = await fetch(
+                downloadURL,
+                {
+                    signal: AbortSignal.timeout(60000)
+                }
+            );
+
+            if (!projectResponse.ok) {
+                throw new Error(
+                    "Unable to download Scratch project data."
+                );
+            }
+
+            const projectData = await readLimited(
+                projectResponse,
+                MAX_PROJECT_SIZE
+            );
+
+            console.log(`Importing: ${title} (${projectId})`);
+
+            const loadedProject = await Packager.loadProject(
+                projectData
+            );
+
+            const packager = new Packager.Packager();
+            packager.project = loadedProject;
+
+            const result = await packager.package();
+
+            if (
+                result.type !== "text/html" ||
+                !result.data
+            ) {
+                throw new Error(
+                    "TurboWarp did not produce an HTML game."
+                );
+            }
+
+            const html = Buffer.from(result.data).toString("utf8");
+
+            if (
+                Buffer.byteLength(html, "utf8") > MAX_HTML_SIZE
+            ) {
+                throw new Error(
+                    "The compiled game is too large for CoreNet storage."
+                );
+            }
+
+            const gameId = crypto.randomUUID();
+            const createdAt = new Date().toISOString();
+
+            await db.execute({
+                sql: `
+                    INSERT INTO games (
+                        id,
+                        project_id,
+                        title,
+                        channel,
+                        html,
+                        imported_by,
+                        created_at,
+                        removed_at,
+                        removal_reason
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                `,
+                args: [
+                    gameId,
+                    projectId,
+                    title,
+                    channel,
+                    html,
+                    String(req.coreUser.id),
+                    createdAt
+                ]
+            });
+
+            console.log(`Game imported: ${title}`);
+
+            return res.json({
+                success: true,
+                message: "Game imported successfully.",
+                game: {
+                    id: gameId,
+                    projectId,
+                    title,
+                    channel,
+                    createdAt,
+                    removedAt: null,
+                    removalReason: null
+                }
+            });
+
+        } catch (error) {
+            console.error("Game import error:", error);
+
+            return res.status(500).json({
+                success: false,
+                message: error.message || "Game import failed."
+            });
+
+        } finally {
+            importInProgress = false;
         }
-
-    } catch (error) {
-        console.error("CoreNet guide error:", error);
-
-        channelList.innerHTML = `
-            <div class="loading">
-                CONNECTION LOST - RETRYING...
-            </div>
-        `;
-    }
-}
-
-// =====================================================
-// RENDER CHANNELS
-// =====================================================
-
-function renderChannels(channels) {
-    if (!channels.length) {
-        channelList.innerHTML = `
-            <div class="loading">
-                NO CHANNELS AVAILABLE.
-            </div>
-        `;
-        return;
-    }
-
-    channelList.innerHTML = channels.map(channel => {
-        const program = channel.currentProgram;
-
-        return `
-            <div class="channel-row">
-                <div class="channel-number">
-                    <span class="number">
-                        ${String(channel.id).padStart(2, "0")}
-                    </span>
-
-                    <div>
-                        <div class="channel-name">
-                            ${escapeHTML(channel.name)}
-                        </div>
-
-                        <div class="channel-description">
-                            ${escapeHTML(channel.description)}
-                        </div>
-                    </div>
-                </div>
-
-                <div>
-                    <div class="program-title">
-                        ${escapeHTML(program.title)}
-                    </div>
-
-                    <div class="program-time">
-                        UNTIL ${formatTime(program.endsAt)}
-                    </div>
-                </div>
-
-                <div class="next-program">
-                    ${escapeHTML(program.nextGame)}
-                </div>
-
-                <div>
-                    <button
-                        class="tune-button"
-                        data-channel="${channel.id}">
-                        TUNE IN
-                    </button>
-                </div>
-            </div>
-        `;
-    }).join("");
-
-    channelList.querySelectorAll(".tune-button").forEach(button => {
-        button.addEventListener("click", () => {
-            tuneChannel(Number(button.dataset.channel));
-        });
     });
-}
 
-// =====================================================
-// HTML ESCAPING
-// =====================================================
+    // =============================================
+    // LIST LIBRARY (ADMIN ONLY)
+    // =============================================
 
-function escapeHTML(value) {
-    return String(value ?? "").replace(/[&<>"']/g, character => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#039;"
-    })[character]);
-}
+    router.get("/games", requireAdmin, async (req, res) => {
+        try {
+            const channel = req.query.channel;
 
-// =====================================================
-// PLAYER PROGRAM
-// =====================================================
+            let result;
 
-function showUnavailableProgram() {
-    activeGameId = null;
+            if (channel !== undefined) {
+                if (!CHANNELS.includes(String(channel))) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Invalid channel."
+                    });
+                }
 
-    gameFrame.hidden = true;
-    gameFrame.src = "about:blank";
+                result = await db.execute({
+                    sql: `
+                        SELECT id, project_id, title,
+                               channel, created_at,
+                               removed_at, removal_reason
+                        FROM games
+                        WHERE channel = ?
+                        ORDER BY created_at DESC
+                    `,
+                    args: [String(channel)]
+                });
 
-    playerPlaceholder.hidden = false;
+            } else {
+                result = await db.execute(`
+                    SELECT id, project_id, title,
+                           channel, created_at,
+                           removed_at, removal_reason
+                    FROM games
+                    ORDER BY created_at DESC
+                `);
+            }
 
-    playerPlaceholder.querySelector("h3").textContent =
-        "NO PROGRAM AVAILABLE";
+            res.json({
+                success: true,
+                games: result.rows
+            });
 
-    playerPlaceholder.querySelector("p").textContent =
-        "THIS CHANNEL DOES NOT HAVE A GAME SCHEDULED YET.";
-}
+        } catch (error) {
+            console.error("Game listing error:", error);
 
-function playProgram(program) {
-    if (!program || !program.url || !program.gameId) {
-        showUnavailableProgram();
-        return;
-    }
-
-    if (activeGameId === program.gameId) {
-        return;
-    }
-
-    activeGameId = program.gameId;
-
-    playerPlaceholder.hidden = true;
-    gameFrame.hidden = false;
-
-    gameFrame.src = program.url;
-}
-
-gameFrame.addEventListener("load", () => {
-    console.log("CoreNet game frame loaded:", gameFrame.src);
-});
-
-gameFrame.addEventListener("error", () => {
-    console.error("CoreNet game frame failed:", gameFrame.src);
-
-    playerPlaceholder.hidden = false;
-
-    playerPlaceholder.querySelector("h3").textContent =
-        "GAME FAILED TO LOAD";
-
-    playerPlaceholder.querySelector("p").textContent =
-        "PLEASE TRY AGAIN LATER.";
-});
-
-function syncPlayerProgram(channel) {
-    playProgram(channel.currentProgram);
-}
-
-// =====================================================
-// TUNE INTO A CHANNEL
-// =====================================================
-
-async function tuneChannel(channelId) {
-    try {
-        const response = await fetch(`/api/channels/${channelId}`);
-
-        if (!response.ok) {
-            throw new Error("Channel unavailable.");
+            res.status(500).json({
+                success: false,
+                message: "Unable to retrieve games."
+            });
         }
+    });
 
-        const data = await response.json();
+    // =============================================
+    // GET GAME DETAILS (ADMIN ONLY)
+    // =============================================
 
-        if (!data.success) {
-            throw new Error("Channel unavailable.");
+    router.get("/games/:id", requireAdmin, async (req, res) => {
+        try {
+            const result = await db.execute({
+                sql: `
+                    SELECT id, project_id, title,
+                           channel, created_at,
+                           removed_at, removal_reason
+                    FROM games
+                    WHERE id = ?
+                    LIMIT 1
+                `,
+                args: [req.params.id]
+            });
+
+            if (result.rows.length === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Game not found."
+                });
+            }
+
+            res.json({
+                success: true,
+                game: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error("Game lookup error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Unable to retrieve game."
+            });
         }
+    });
 
-        selectedChannel = channelId;
+    // =============================================
+    // REMOVE GAME (SOFT REMOVAL)
+    // =============================================
 
-        updatePlayerInformation(data.channel);
-        playProgram(data.channel.currentProgram);
+    router.post("/games/:id/remove", requireAdmin, async (req, res) => {
+        try {
+            const reason = String(
+                req.body?.reason || "Other"
+            ).trim().slice(0, 300);
 
-        playerSection.scrollIntoView({
-            behavior: "smooth",
-            block: "start"
-        });
+            const result = await db.execute({
+                sql: `
+                    UPDATE games
+                    SET removed_at = ?,
+                        removal_reason = ?
+                    WHERE id = ?
+                      AND removed_at IS NULL
+                `,
+                args: [
+                    new Date().toISOString(),
+                    reason,
+                    req.params.id
+                ]
+            });
 
-    } catch (error) {
-        console.error("Tuning error:", error);
-        alert("Unable to tune into this channel.");
-    }
-}
+            if (Number(result.rowsAffected) === 0) {
+                const existing = await db.execute({
+                    sql: `
+                        SELECT id, removed_at
+                        FROM games
+                        WHERE id = ?
+                        LIMIT 1
+                    `,
+                    args: [req.params.id]
+                });
 
-// =====================================================
-// PLAYER INFORMATION
-// =====================================================
+                if (existing.rows.length === 0) {
+                    return res.status(404).json({
+                        success: false,
+                        message: "Game not found."
+                    });
+                }
 
-function updatePlayerInformation(channel) {
-    playerChannel.textContent =
-        `${String(channel.id).padStart(2, "0")} - ${channel.name}`;
+                return res.status(409).json({
+                    success: false,
+                    message: "This game is already removed."
+                });
+            }
 
-    playerTitle.textContent =
-        channel.currentProgram.title;
-}
+            console.log(
+                `Game removed: ${req.params.id} — ${reason}`
+            );
 
-// =====================================================
-// CLOSE PLAYER
-// =====================================================
+            res.json({
+                success: true,
+                message: "Game removed from the active library."
+            });
 
-document.getElementById("closePlayer").addEventListener("click", () => {
-    selectedChannel = null;
-    activeGameId = null;
+        } catch (error) {
+            console.error("Game removal error:", error);
 
-    gameFrame.src = "about:blank";
-    gameFrame.hidden = true;
+            res.status(500).json({
+                success: false,
+                message: "Unable to remove game."
+            });
+        }
+    });
 
-    playerPlaceholder.hidden = false;
+    // =============================================
+    // RESTORE GAME
+    // =============================================
 
-    playerPlaceholder.querySelector("h3").textContent =
-        "NO CHANNEL SELECTED";
+    router.post("/games/:id/restore", requireAdmin, async (req, res) => {
+        try {
+            const result = await db.execute({
+                sql: `
+                    UPDATE games
+                    SET removed_at = NULL,
+                        removal_reason = NULL
+                    WHERE id = ?
+                      AND removed_at IS NOT NULL
+                `,
+                args: [req.params.id]
+            });
 
-    playerPlaceholder.querySelector("p").textContent =
-        "SELECT A CHANNEL FROM THE GUIDE TO BEGIN.";
+            if (Number(result.rowsAffected) === 0) {
+                const existing = await db.execute({
+                    sql: `
+                        SELECT id
+                        FROM games
+                        WHERE id = ?
+                        LIMIT 1
+                    `,
+                    args: [req.params.id]
+                });
 
-    playerChannel.textContent = "--";
-    playerTitle.textContent = "NO PROGRAM";
-});
+                if (existing.rows.length === 0) {
+                    return res.status(404).json({
+                        success: false,
+                        message: "Game not found."
+                    });
+                }
 
-// =====================================================
-// AUTOMATIC GUIDE REFRESH
-// =====================================================
+                return res.status(409).json({
+                    success: false,
+                    message: "This game is already active."
+                });
+            }
 
-loadChannels();
+            console.log(`Game restored: ${req.params.id}`);
 
-refreshInterval = setInterval(loadChannels, 15000);
+            res.json({
+                success: true,
+                message: "Game restored to the library."
+            });
 
-// =====================================================
-// START AUTHENTICATION
-// =====================================================
+        } catch (error) {
+            console.error("Game restore error:", error);
 
-completeHandoff();
+            res.status(500).json({
+                success: false,
+                message: "Unable to restore game."
+            });
+        }
+    });
+
+    // =============================================
+    // PLAY GAME
+    // =============================================
+
+    router.get("/games/:id/play", async (req, res) => {
+        try {
+            const result = await db.execute({
+                sql: `
+                    SELECT html, removed_at
+                    FROM games
+                    WHERE id = ?
+                    LIMIT 1
+                `,
+                args: [req.params.id]
+            });
+
+            if (result.rows.length === 0) {
+                return res.status(404).send("Game not found.");
+            }
+
+            if (result.rows[0].removed_at) {
+                return res.status(410).send(
+                    "This game is no longer available on CoreNet."
+                );
+            }
+
+            res.setHeader("X-Content-Type-Options", "nosniff");
+            res.setHeader("Cache-Control", "no-store");
+
+            res.type("html").send(result.rows[0].html);
+
+        } catch (error) {
+            console.error("Game playback error:", error);
+
+            res.status(500).send("Unable to load game.");
+        }
+    });
+
+    return router;
+};
