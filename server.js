@@ -20,13 +20,18 @@ const CORE_ACCOUNTS_URL =
 const CORENET_SESSION_SECRET =
     process.env.CORENET_SESSION_SECRET;
 
+const CORENET_ADMIN_USERNAME =
+    (process.env.CORENET_ADMIN_USERNAME || "Austin")
+        .trim()
+        .toLowerCase();
+
+const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
+
 if (!CORENET_SESSION_SECRET) {
     console.warn(
         "WARNING: CORENET_SESSION_SECRET is not configured."
     );
 }
-
-const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -61,6 +66,36 @@ async function initializeDatabase() {
             created_at TEXT NOT NULL
         )
     `);
+
+    // ---------------------------------------------
+    // DATABASE MIGRATIONS
+    // ---------------------------------------------
+
+    const columns = await db.execute(
+        "PRAGMA table_info(games)"
+    );
+
+    const columnNames = columns.rows.map(
+        column => String(column.name)
+    );
+
+    if (!columnNames.includes("removed_at")) {
+        await db.execute(`
+            ALTER TABLE games
+            ADD COLUMN removed_at TEXT
+        `);
+
+        console.log("Database migration: removed_at added.");
+    }
+
+    if (!columnNames.includes("removal_reason")) {
+        await db.execute(`
+            ALTER TABLE games
+            ADD COLUMN removal_reason TEXT
+        `);
+
+        console.log("Database migration: removal_reason added.");
+    }
 
     await db.execute(`
         CREATE INDEX IF NOT EXISTS idx_games_channel
@@ -103,13 +138,14 @@ function normalizeChannelId(value) {
 }
 
 // =====================================================
-// LOAD GAMES FROM TURSO
+// LOAD ACTIVE GAMES FROM TURSO
 // =====================================================
 
 async function getGamesForChannels() {
     const result = await db.execute(`
         SELECT id, title, channel
         FROM games
+        WHERE removed_at IS NULL
         ORDER BY created_at ASC
     `);
 
@@ -210,6 +246,7 @@ function verifySession(token) {
         }
 
         return payload;
+
     } catch {
         return null;
     }
@@ -225,9 +262,13 @@ function getCookie(req, name) {
 
     if (!entry) return null;
 
-    return decodeURIComponent(
-        entry.substring(name.length + 1)
-    );
+    try {
+        return decodeURIComponent(
+            entry.substring(name.length + 1)
+        );
+    } catch {
+        return null;
+    }
 }
 
 function setSessionCookie(res, user) {
@@ -258,7 +299,8 @@ app.use(
     "/api/import",
     createGameImporter({
         db,
-        getAuthenticatedUser
+        getAuthenticatedUser,
+        adminUsername: CORENET_ADMIN_USERNAME
     })
 );
 
@@ -285,6 +327,7 @@ function getCurrentProgram(channel, games, now) {
 
     const gameIndex = slot % games.length;
     const game = games[gameIndex];
+
     const nextGame = games[
         (gameIndex + 1) % games.length
     ];
@@ -451,7 +494,7 @@ app.get("/api/channels", async (req, res) => {
         res.json({
             success: true,
             serverTime: new Date(now).toISOString(),
-            rotationMinutes: 30,
+            rotationMinutes: ROTATION_LENGTH / 60000,
             channels: result
         });
 
@@ -538,6 +581,8 @@ async function startServer() {
             console.log("Authentication: enabled");
             console.log("Database: connected");
             console.log("Dynamic game lineup: enabled");
+            console.log(`Admin account: ${CORENET_ADMIN_USERNAME}`);
+            console.log("Soft game removal: enabled");
             console.log("API: /api/health");
             console.log("API: /api/channels");
             console.log("--------------------------------");
