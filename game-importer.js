@@ -425,10 +425,6 @@ module.exports = function createGameImporter({
             }
 
             // Run imported game HTML in an isolated document.
-            res.setHeader(
-                "Content-Security-Policy",
-                "sandbox allow-scripts allow-pointer-lock"
-            );
 
             res.setHeader(
                 "X-Content-Type-Options",
