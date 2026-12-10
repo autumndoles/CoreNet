@@ -75,7 +75,9 @@ function updateSignInButton() {
 
 async function loadCurrentUser() {
     try {
-        const response = await fetch("/api/auth/me");
+        const response = await fetch("/api/auth/me", {
+    credentials: "same-origin"
+});
 
         const data = await response.json();
 
