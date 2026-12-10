@@ -19,6 +19,7 @@ const CORE_ACCOUNTS_URL =
 let selectedChannel = null;
 let refreshInterval = null;
 let currentUser = null;
+let activeGameId = null;
 
 // =====================================================
 // CLOCK
@@ -76,8 +77,8 @@ function updateSignInButton() {
 async function loadCurrentUser() {
     try {
         const response = await fetch("/api/auth/me", {
-    credentials: "same-origin"
-});
+            credentials: "same-origin"
+        });
 
         const data = await response.json();
 
@@ -93,6 +94,7 @@ async function loadCurrentUser() {
         console.error("Authentication check failed:", error);
     }
 }
+
 async function completeHandoff() {
     const params = new URLSearchParams(
         window.location.search
@@ -100,34 +102,26 @@ async function completeHandoff() {
 
     const handoffToken = params.get("handoff");
 
-
     if (!handoffToken) {
         await loadCurrentUser();
         return;
     }
 
-    // Remove the temporary token from the address bar.
-    params.delete("handoff");
+    const cleanURL = new URL(window.location.href);
+    cleanURL.searchParams.delete("handoff");
 
-    const remainingQuery = params.toString();
-
- const cleanURL = new URL(window.location.href);
-
-cleanURL.searchParams.delete("handoff");
-
-window.history.replaceState(
-    {},
-    document.title,
-    cleanURL.pathname + cleanURL.search + cleanURL.hash
-);
-
-    window.history.replaceState({}, document.title, cleanURL);
+    window.history.replaceState(
+        {},
+        document.title,
+        cleanURL.pathname + cleanURL.search + cleanURL.hash
+    );
 
     try {
         signInButton.textContent = "SIGNING IN...";
 
         const response = await fetch("/api/auth/handoff", {
             method: "POST",
+            credentials: "same-origin",
             headers: {
                 "Content-Type": "application/json"
             },
@@ -162,7 +156,8 @@ window.history.replaceState(
 async function signOut() {
     try {
         await fetch("/api/auth/logout", {
-            method: "POST"
+            method: "POST",
+            credentials: "same-origin"
         });
 
         currentUser = null;
@@ -214,6 +209,8 @@ async function loadChannels() {
 
             if (updatedChannel) {
                 updatePlayerInformation(updatedChannel);
+
+                syncPlayerProgram(updatedChannel);
             }
         }
 
@@ -310,6 +307,47 @@ function escapeHTML(value) {
 }
 
 // =====================================================
+// PLAYER PROGRAM
+// =====================================================
+
+function showUnavailableProgram() {
+    activeGameId = null;
+
+    gameFrame.hidden = true;
+    gameFrame.src = "about:blank";
+
+    playerPlaceholder.hidden = false;
+
+    playerPlaceholder.querySelector("h3").textContent =
+        "NO PROGRAM AVAILABLE";
+
+    playerPlaceholder.querySelector("p").textContent =
+        "THIS CHANNEL DOES NOT HAVE A GAME SCHEDULED YET.";
+}
+
+function playProgram(program) {
+    if (!program || !program.url || !program.gameId) {
+        showUnavailableProgram();
+        return;
+    }
+
+    // Don't reload the game every time the guide refreshes.
+    if (activeGameId === program.gameId) {
+        return;
+    }
+
+    activeGameId = program.gameId;
+
+    playerPlaceholder.hidden = true;
+    gameFrame.hidden = false;
+    gameFrame.src = program.url;
+}
+
+function syncPlayerProgram(channel) {
+    playProgram(channel.currentProgram);
+}
+
+// =====================================================
 // TUNE INTO A CHANNEL
 // =====================================================
 
@@ -331,23 +369,7 @@ async function tuneChannel(channelId) {
 
         updatePlayerInformation(data.channel);
 
-        const gameUrl = data.channel.currentProgram.url;
-
-        if (gameUrl) {
-            playerPlaceholder.hidden = true;
-            gameFrame.hidden = false;
-            gameFrame.src = gameUrl;
-        } else {
-            gameFrame.hidden = true;
-            gameFrame.src = "about:blank";
-
-            playerPlaceholder.hidden = false;
-            playerPlaceholder.querySelector("h3").textContent =
-                "PROGRAM NOT AVAILABLE";
-
-            playerPlaceholder.querySelector("p").textContent =
-                "THIS CHANNEL'S GAME HAS NOT BEEN ADDED YET.";
-        }
+        playProgram(data.channel.currentProgram);
 
         playerSection.scrollIntoView({
             behavior: "smooth",
@@ -378,6 +400,7 @@ function updatePlayerInformation(channel) {
 
 document.getElementById("closePlayer").addEventListener("click", () => {
     selectedChannel = null;
+    activeGameId = null;
 
     gameFrame.src = "about:blank";
     gameFrame.hidden = true;
