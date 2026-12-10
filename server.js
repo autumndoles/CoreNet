@@ -1,6 +1,7 @@
 
 const express = require("express");
 const path = require("path");
+const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -11,13 +12,26 @@ const PORT = process.env.PORT || 3000;
 
 const ROTATION_LENGTH = 30 * 60 * 1000;
 
+const CORE_ACCOUNTS_URL =
+    process.env.CORE_ACCOUNTS_URL ||
+    "https://core-accounts.onrender.com";
+
+const CORENET_SESSION_SECRET =
+    process.env.CORENET_SESSION_SECRET;
+
+if (!CORENET_SESSION_SECRET) {
+    console.warn(
+        "WARNING: CORENET_SESSION_SECRET is not configured."
+    );
+}
+
+const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
 // =====================================================
 // INITIAL CHANNEL LINEUPS
-// These are placeholders until the schedule manager
-// is built.
 // =====================================================
 
 const channels = [
@@ -52,9 +66,116 @@ const channels = [
 ];
 
 // =====================================================
+// SECURE SESSION HELPERS
+// =====================================================
+
+function signSession(payload) {
+    const encoded = Buffer
+        .from(JSON.stringify(payload))
+        .toString("base64url");
+
+    const signature = crypto
+        .createHmac("sha256", CORENET_SESSION_SECRET)
+        .update(encoded)
+        .digest("base64url");
+
+    return `${encoded}.${signature}`;
+}
+
+function verifySession(token) {
+    if (!token || !CORENET_SESSION_SECRET) {
+        return null;
+    }
+
+    const parts = token.split(".");
+
+    if (parts.length !== 2) {
+        return null;
+    }
+
+    const [encoded, suppliedSignature] = parts;
+
+    const expectedSignature = crypto
+        .createHmac("sha256", CORENET_SESSION_SECRET)
+        .update(encoded)
+        .digest();
+
+    let actualSignature;
+
+    try {
+        actualSignature = Buffer.from(
+            suppliedSignature,
+            "base64url"
+        );
+    } catch {
+        return null;
+    }
+
+    if (
+        actualSignature.length !== expectedSignature.length ||
+        !crypto.timingSafeEqual(
+            actualSignature,
+            expectedSignature
+        )
+    ) {
+        return null;
+    }
+
+    try {
+        const payload = JSON.parse(
+            Buffer.from(encoded, "base64url").toString()
+        );
+
+        if (
+            !payload.id ||
+            !payload.username ||
+            !payload.expiresAt ||
+            Date.now() > payload.expiresAt
+        ) {
+            return null;
+        }
+
+        return payload;
+    } catch {
+        return null;
+    }
+}
+
+function getCookie(req, name) {
+    const cookies = req.headers.cookie || "";
+
+    const entry = cookies
+        .split(";")
+        .map(item => item.trim())
+        .find(item => item.startsWith(`${name}=`));
+
+    if (!entry) return null;
+
+    return decodeURIComponent(
+        entry.substring(name.length + 1)
+    );
+}
+
+function setSessionCookie(res, user) {
+    const token = signSession({
+        id: String(user.id),
+        username: String(user.username),
+        expiresAt: Date.now() + SESSION_DURATION
+    });
+
+    res.setHeader(
+        "Set-Cookie",
+        `corenet_session=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_DURATION / 1000)}`
+    );
+}
+
+function getAuthenticatedUser(req) {
+    const token = getCookie(req, "corenet_session");
+    return verifySession(token);
+}
+
+// =====================================================
 // SCHEDULE ENGINE
-// Every channel advances to its next game at the same
-// server-calculated 30-minute boundary.
 // =====================================================
 
 function getCurrentProgram(channel, now) {
@@ -76,6 +197,120 @@ function getCurrentProgram(channel, now) {
         ].title
     };
 }
+
+// =====================================================
+// AUTH: EXCHANGE CORE ACCOUNTS HANDOFF
+// =====================================================
+
+app.post("/api/auth/handoff", async (req, res) => {
+    try {
+        const { token } = req.body || {};
+
+        if (
+            typeof token !== "string" ||
+            token.length < 20 ||
+            token.length > 500
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid handoff token."
+            });
+        }
+
+        const response = await fetch(
+            `${CORE_ACCOUNTS_URL}/api/handoff/exchange`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ token })
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success || !data.user) {
+            return res.status(401).json({
+                success: false,
+                message: "Core Accounts sign-in could not be verified."
+            });
+        }
+
+        const user = data.user;
+
+        if (!user.id || !user.username) {
+            return res.status(502).json({
+                success: false,
+                message: "Core Accounts returned incomplete account information."
+            });
+        }
+
+        if (!CORENET_SESSION_SECRET) {
+            return res.status(500).json({
+                success: false,
+                message: "CoreNet session configuration is missing."
+            });
+        }
+
+        setSessionCookie(res, user);
+
+        return res.json({
+            success: true,
+            user: {
+                id: String(user.id),
+                username: String(user.username)
+            }
+        });
+
+    } catch (error) {
+        console.error("CoreNet handoff error:", error);
+
+        return res.status(502).json({
+            success: false,
+            message: "Unable to contact Core Accounts."
+        });
+    }
+});
+
+// =====================================================
+// AUTH: CURRENT USER
+// =====================================================
+
+app.get("/api/auth/me", (req, res) => {
+    const user = getAuthenticatedUser(req);
+
+    if (!user) {
+        return res.json({
+            success: true,
+            authenticated: false
+        });
+    }
+
+    res.json({
+        success: true,
+        authenticated: true,
+        user: {
+            id: user.id,
+            username: user.username
+        }
+    });
+});
+
+// =====================================================
+// AUTH: LOGOUT
+// =====================================================
+
+app.post("/api/auth/logout", (req, res) => {
+    res.setHeader(
+        "Set-Cookie",
+        "corenet_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"
+    );
+
+    res.json({
+        success: true
+    });
+});
 
 // =====================================================
 // API: SERVER HEALTH
@@ -165,6 +400,7 @@ app.listen(PORT, "0.0.0.0", () => {
     console.log("--------------------------------");
     console.log(`Port: ${PORT}`);
     console.log("Channel rotation: 30 minutes");
+    console.log("Authentication: enabled");
     console.log("API: /api/health");
     console.log("API: /api/channels");
     console.log("--------------------------------");
