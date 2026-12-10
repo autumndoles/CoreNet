@@ -18,7 +18,8 @@ let importInProgress = false;
 
 module.exports = function createGameImporter({
     db,
-    getAuthenticatedUser
+    getAuthenticatedUser,
+    adminUsername
 }) {
     router.use((req, res, next) => {
         const user = getAuthenticatedUser(req);
