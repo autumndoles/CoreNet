@@ -2,6 +2,7 @@
 const express = require("express");
 const path = require("path");
 const crypto = require("crypto");
+const { createClient } = require("@libsql/client");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -27,8 +28,48 @@ if (!CORENET_SESSION_SECRET) {
 
 const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+
+// =====================================================
+// CORENET DATABASE
+// =====================================================
+
+if (
+    !process.env.TURSO_DATABASE_URL ||
+    !process.env.TURSO_AUTH_TOKEN
+) {
+    throw new Error(
+        "CoreNet Turso database environment variables are missing."
+    );
+}
+
+const db = createClient({
+    url: process.env.TURSO_DATABASE_URL,
+    authToken: process.env.TURSO_AUTH_TOKEN
+});
+
+async function initializeDatabase() {
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS games (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            html TEXT NOT NULL,
+            imported_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    `);
+
+    await db.execute(`
+        CREATE INDEX IF NOT EXISTS idx_games_channel
+        ON games(channel)
+    `);
+
+    console.log("CoreNet database connected.");
+    console.log("Games table ready.");
+}
 
 // =====================================================
 // INITIAL CHANNEL LINEUPS
@@ -224,7 +265,8 @@ app.post("/api/auth/handoff", async (req, res) => {
                 headers: {
                     "Content-Type": "application/json"
                 },
-                body: JSON.stringify({ token })
+                body: JSON.stringify({ token }),
+                signal: AbortSignal.timeout(10000)
             }
         );
 
@@ -321,7 +363,8 @@ app.get("/api/health", (req, res) => {
         success: true,
         service: "CoreNet",
         status: "online",
-        serverTime: new Date().toISOString()
+        serverTime: new Date().toISOString(),
+        database: "connected"
     });
 });
 
@@ -394,14 +437,27 @@ app.use((req, res) => {
 // START SERVER
 // =====================================================
 
-app.listen(PORT, "0.0.0.0", () => {
-    console.log("--------------------------------");
-    console.log("        CORENET ONLINE");
-    console.log("--------------------------------");
-    console.log(`Port: ${PORT}`);
-    console.log("Channel rotation: 30 minutes");
-    console.log("Authentication: enabled");
-    console.log("API: /api/health");
-    console.log("API: /api/channels");
-    console.log("--------------------------------");
-});
+async function startServer() {
+    try {
+        await initializeDatabase();
+
+        app.listen(PORT, "0.0.0.0", () => {
+            console.log("--------------------------------");
+            console.log("        CORENET ONLINE");
+            console.log("--------------------------------");
+            console.log(`Port: ${PORT}`);
+            console.log("Channel rotation: 30 minutes");
+            console.log("Authentication: enabled");
+            console.log("Database: connected");
+            console.log("API: /api/health");
+            console.log("API: /api/channels");
+            console.log("--------------------------------");
+        });
+
+    } catch (error) {
+        console.error("CoreNet startup failed:", error);
+        process.exit(1);
+    }
+}
+
+startServer();
