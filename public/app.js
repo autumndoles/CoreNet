@@ -93,14 +93,12 @@ async function loadCurrentUser() {
         console.error("Authentication check failed:", error);
     }
 }
-
 async function completeHandoff() {
     const params = new URLSearchParams(
         window.location.search
-        console.log("CoreNet handoff response:", {
-    status: response.status,
-    data: data
-});
+    );
+
+    const handoffToken = params.get("handoff");
     );
 
     const handoffToken = params.get("handoff");
