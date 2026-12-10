@@ -320,16 +320,43 @@ function showUnavailableProgram() {
 
     playerPlaceholder.querySelector("h3").textContent =
         "NO PROGRAM AVAILABLE";
-
-    playerPlaceholder.querySelector("p").textContent =
-        "THIS CHANNEL DOES NOT HAVE A GAME SCHEDULED YET.";
-}
-
 function playProgram(program) {
     if (!program || !program.url || !program.gameId) {
         showUnavailableProgram();
         return;
     }
+
+    if (activeGameId === program.gameId) {
+        return;
+    }
+
+    activeGameId = program.gameId;
+
+    playerPlaceholder.hidden = true;
+    gameFrame.hidden = false;
+
+    gameFrame.src = program.url;
+}
+    gameFrame.addEventListener("load", () => {
+    console.log("CoreNet game frame loaded:", gameFrame.src);
+});
+
+gameFrame.addEventListener("error", () => {
+    console.error("CoreNet game frame failed:", gameFrame.src);
+
+    playerPlaceholder.hidden = false;
+
+    playerPlaceholder.querySelector("h3").textContent =
+        "GAME FAILED TO LOAD";
+
+    playerPlaceholder.querySelector("p").textContent =
+        "PLEASE TRY AGAIN LATER.";
+});
+    playerPlaceholder.querySelector("p").textContent =
+        "THIS CHANNEL DOES NOT HAVE A GAME SCHEDULED YET.";
+}
+
+
 
     // Don't reload the game every time the guide refreshes.
     if (activeGameId === program.gameId) {
