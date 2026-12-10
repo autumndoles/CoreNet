@@ -10,10 +10,17 @@ const MAX_HTML_SIZE = 15 * 1024 * 1024;
 
 const CHANNELS = ["01", "02", "03"];
 
+const REMOVAL_REASONS = [
+    "license",
+    "inappropriate",
+    "unavailable",
+    "other"
+];
+
 let importInProgress = false;
 
 // =====================================================
-// AUTHENTICATION
+// GAME IMPORTER
 // =====================================================
 
 module.exports = function createGameImporter({
@@ -21,19 +28,143 @@ module.exports = function createGameImporter({
     getAuthenticatedUser,
     adminUsername
 }) {
+
+    // =================================================
+    // DATABASE MIGRATIONS
+    // =================================================
+
+    const schemaReady = (async () => {
+        const columns = await db.execute(
+            "PRAGMA table_info(games)"
+        );
+
+        const existingColumns = columns.rows.map(
+            column => column.name
+        );
+
+        const migrations = [
+            {
+                name: "removed_at",
+                sql: "ALTER TABLE games ADD COLUMN removed_at TEXT"
+            },
+            {
+                name: "removal_reason",
+                sql: "ALTER TABLE games ADD COLUMN removal_reason TEXT"
+            },
+            {
+                name: "removed_by",
+                sql: "ALTER TABLE games ADD COLUMN removed_by TEXT"
+            }
+        ];
+
+        for (const migration of migrations) {
+            if (!existingColumns.includes(migration.name)) {
+                await db.execute(migration.sql);
+            }
+        }
+
+        await db.execute(`
+            CREATE TABLE IF NOT EXISTS game_removal_history (
+                id TEXT PRIMARY KEY,
+                game_id TEXT NOT NULL,
+                game_title TEXT NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT,
+                performed_by TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        `);
+
+        await db.execute(`
+            CREATE TABLE IF NOT EXISTS broadcast_status (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                active INTEGER NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT '',
+                updated_at TEXT,
+                updated_by TEXT
+            )
+        `);
+
+        await db.execute({
+            sql: `
+                INSERT OR IGNORE INTO broadcast_status (
+                    id,
+                    active,
+                    message
+                )
+                VALUES (1, 0, '')
+            `,
+            args: []
+        });
+
+        console.log("CoreNet management database ready.");
+    })();
+
+    // =================================================
+    // AUTHENTICATION
+    // =================================================
+
     router.use((req, res, next) => {
         const user = getAuthenticatedUser(req);
 
         if (!user) {
             return res.status(401).json({
                 success: false,
-                message: "You must sign in to import games."
+                message: "You must sign in."
             });
         }
 
         req.coreUser = user;
         next();
     });
+
+    // =================================================
+    // ADMIN CHECK
+    // =================================================
+
+    function requireAdmin(req, res, next) {
+        const configuredAdmin = String(
+            adminUsername ||
+            process.env.CORENET_ADMIN_USERNAME ||
+            "Austin"
+        ).trim().toLowerCase();
+
+        const currentUsername = String(
+            req.coreUser.username || ""
+        ).trim().toLowerCase();
+
+        if (
+            !configuredAdmin ||
+            currentUsername !== configuredAdmin
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: "Administrator access required."
+            });
+        }
+
+        next();
+    }
+
+    // =================================================
+    // DATABASE READY CHECK
+    // =================================================
+
+    async function waitForSchema(req, res, next) {
+        try {
+            await schemaReady;
+            next();
+        } catch (error) {
+            console.error("CoreNet schema error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Database initialization failed."
+            });
+        }
+    }
+
+    router.use(waitForSchema);
 
     // =================================================
     // READ LIMITED RESPONSE
@@ -104,7 +235,7 @@ module.exports = function createGameImporter({
     // IMPORT SCRATCH PROJECT
     // =================================================
 
-    router.post("/scratch", async (req, res) => {
+    router.post("/scratch", requireAdmin, async (req, res) => {
         if (importInProgress) {
             return res.status(429).json({
                 success: false,
@@ -132,8 +263,6 @@ module.exports = function createGameImporter({
         importInProgress = true;
 
         try {
-            // Check for an existing import.
-
             const existing = await db.execute({
                 sql: `
                     SELECT id
@@ -150,10 +279,6 @@ module.exports = function createGameImporter({
                     message: "This Scratch project has already been imported."
                 });
             }
-
-            // -----------------------------------------
-            // GET SCRATCH PROJECT METADATA
-            // -----------------------------------------
 
             const metadataResponse = await fetch(
                 `https://api.scratch.mit.edu/projects/${projectId}`,
@@ -191,10 +316,6 @@ module.exports = function createGameImporter({
 
             const title = String(metadata.title).slice(0, 200);
 
-            // -----------------------------------------
-            // DOWNLOAD PROJECT DATA
-            // -----------------------------------------
-
             const downloadURL =
                 `https://projects.scratch.mit.edu/${projectId}` +
                 `?token=${encodeURIComponent(metadata.project_token)}`;
@@ -216,10 +337,6 @@ module.exports = function createGameImporter({
                 projectResponse,
                 MAX_PROJECT_SIZE
             );
-
-            // -----------------------------------------
-            // COMPILE WITH TURBOWARP
-            // -----------------------------------------
 
             console.log(`Importing: ${title} (${projectId})`);
 
@@ -252,10 +369,6 @@ module.exports = function createGameImporter({
                     "The compiled game is too large for CoreNet storage."
                 );
             }
-
-            // -----------------------------------------
-            // SAVE TO TURSO
-            // -----------------------------------------
 
             const gameId = crypto.randomUUID();
             const createdAt = new Date().toISOString();
@@ -333,7 +446,9 @@ module.exports = function createGameImporter({
                 result = await db.execute({
                     sql: `
                         SELECT id, project_id, title,
-                               channel, created_at
+                               channel, created_at,
+                               removed_at, removal_reason,
+                               removed_by
                         FROM games
                         WHERE channel = ?
                         ORDER BY created_at DESC
@@ -344,7 +459,9 @@ module.exports = function createGameImporter({
             } else {
                 result = await db.execute(`
                     SELECT id, project_id, title,
-                           channel, created_at
+                           channel, created_at,
+                           removed_at, removal_reason,
+                           removed_by
                     FROM games
                     ORDER BY created_at DESC
                 `);
@@ -374,7 +491,9 @@ module.exports = function createGameImporter({
             const result = await db.execute({
                 sql: `
                     SELECT id, project_id, title,
-                           channel, created_at
+                           channel, created_at,
+                           removed_at, removal_reason,
+                           removed_by
                     FROM games
                     WHERE id = ?
                     LIMIT 1
@@ -405,6 +524,350 @@ module.exports = function createGameImporter({
     });
 
     // =================================================
+    // REMOVE GAME FROM LIBRARY
+    // =================================================
+
+    router.post(
+        "/games/:id/remove",
+        requireAdmin,
+        async (req, res) => {
+            try {
+                const reason = String(
+                    req.body?.reason || ""
+                ).trim();
+
+                const details = String(
+                    req.body?.details || ""
+                ).trim().slice(0, 500);
+
+                if (!REMOVAL_REASONS.includes(reason)) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Choose a valid removal reason."
+                    });
+                }
+
+                const result = await db.execute({
+                    sql: `
+                        SELECT id, title, removed_at
+                        FROM games
+                        WHERE id = ?
+                        LIMIT 1
+                    `,
+                    args: [req.params.id]
+                });
+
+                if (result.rows.length === 0) {
+                    return res.status(404).json({
+                        success: false,
+                        message: "Game not found."
+                    });
+                }
+
+                const game = result.rows[0];
+
+                if (game.removed_at) {
+                    return res.status(409).json({
+                        success: false,
+                        message: "This game is already removed."
+                    });
+                }
+
+                const removedAt = new Date().toISOString();
+
+                const fullReason = details
+                    ? `${reason}: ${details}`
+                    : reason;
+
+                await db.execute({
+                    sql: `
+                        UPDATE games
+                        SET removed_at = ?,
+                            removal_reason = ?,
+                            removed_by = ?
+                        WHERE id = ?
+                    `,
+                    args: [
+                        removedAt,
+                        fullReason,
+                        String(req.coreUser.username),
+                        req.params.id
+                    ]
+                });
+
+                await db.execute({
+                    sql: `
+                        INSERT INTO game_removal_history (
+                            id,
+                            game_id,
+                            game_title,
+                            action,
+                            reason,
+                            performed_by,
+                            created_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    `,
+                    args: [
+                        crypto.randomUUID(),
+                        game.id,
+                        game.title,
+                        "removed",
+                        fullReason,
+                        String(req.coreUser.username),
+                        removedAt
+                    ]
+                });
+
+                console.log(
+                    `Game removed: ${game.title} (${fullReason})`
+                );
+
+                res.json({
+                    success: true,
+                    message: "Game removed from the library.",
+                    gameId: game.id,
+                    removedAt
+                });
+
+            } catch (error) {
+                console.error("Game removal error:", error);
+
+                res.status(500).json({
+                    success: false,
+                    message: "Unable to remove game."
+                });
+            }
+        }
+    );
+
+    // =================================================
+    // RESTORE GAME
+    // =================================================
+
+    router.post(
+        "/games/:id/restore",
+        requireAdmin,
+        async (req, res) => {
+            try {
+                const result = await db.execute({
+                    sql: `
+                        SELECT id, title, removed_at
+                        FROM games
+                        WHERE id = ?
+                        LIMIT 1
+                    `,
+                    args: [req.params.id]
+                });
+
+                if (result.rows.length === 0) {
+                    return res.status(404).json({
+                        success: false,
+                        message: "Game not found."
+                    });
+                }
+
+                const game = result.rows[0];
+
+                if (!game.removed_at) {
+                    return res.status(409).json({
+                        success: false,
+                        message: "This game is already active."
+                    });
+                }
+
+                const restoredAt = new Date().toISOString();
+
+                await db.execute({
+                    sql: `
+                        UPDATE games
+                        SET removed_at = NULL,
+                            removal_reason = NULL,
+                            removed_by = NULL
+                        WHERE id = ?
+                    `,
+                    args: [req.params.id]
+                });
+
+                await db.execute({
+                    sql: `
+                        INSERT INTO game_removal_history (
+                            id,
+                            game_id,
+                            game_title,
+                            action,
+                            reason,
+                            performed_by,
+                            created_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    `,
+                    args: [
+                        crypto.randomUUID(),
+                        game.id,
+                        game.title,
+                        "restored",
+                        null,
+                        String(req.coreUser.username),
+                        restoredAt
+                    ]
+                });
+
+                console.log(`Game restored: ${game.title}`);
+
+                res.json({
+                    success: true,
+                    message: "Game restored to the library.",
+                    gameId: game.id
+                });
+
+            } catch (error) {
+                console.error("Game restoration error:", error);
+
+                res.status(500).json({
+                    success: false,
+                    message: "Unable to restore game."
+                });
+            }
+        }
+    );
+
+    // =================================================
+    // REMOVAL HISTORY
+    // =================================================
+
+    router.get(
+        "/removal-history",
+        requireAdmin,
+        async (req, res) => {
+            try {
+                const result = await db.execute(`
+                    SELECT *
+                    FROM game_removal_history
+                    ORDER BY created_at DESC
+                    LIMIT 200
+                `);
+
+                res.json({
+                    success: true,
+                    history: result.rows
+                });
+
+            } catch (error) {
+                console.error("Removal history error:", error);
+
+                res.status(500).json({
+                    success: false,
+                    message: "Unable to retrieve removal history."
+                });
+            }
+        }
+    );
+
+    // =================================================
+    // EMERGENCY BROADCAST STATUS
+    // =================================================
+
+    router.get("/broadcast", async (req, res) => {
+        try {
+            const result = await db.execute(`
+                SELECT active, message, updated_at, updated_by
+                FROM broadcast_status
+                WHERE id = 1
+            `);
+
+            const status = result.rows[0];
+
+            res.json({
+                success: true,
+                broadcast: {
+                    active: Boolean(status?.active),
+                    message: status?.message || "",
+                    updatedAt: status?.updated_at || null,
+                    updatedBy: status?.updated_by || null
+                }
+            });
+
+        } catch (error) {
+            console.error("Broadcast status error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Unable to retrieve broadcast status."
+            });
+        }
+    });
+
+    // =================================================
+    // ACTIVATE / DEACTIVATE EMERGENCY BROADCAST
+    // =================================================
+
+    router.post(
+        "/broadcast",
+        requireAdmin,
+        async (req, res) => {
+            try {
+                if (typeof req.body?.active !== "boolean") {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Broadcast active must be true or false."
+                    });
+                }
+
+                const active = req.body.active;
+                const message = String(
+                    req.body?.message || ""
+                ).trim().slice(0, 300);
+
+                const updatedAt = new Date().toISOString();
+
+                await db.execute({
+                    sql: `
+                        UPDATE broadcast_status
+                        SET active = ?,
+                            message = ?,
+                            updated_at = ?,
+                            updated_by = ?
+                        WHERE id = 1
+                    `,
+                    args: [
+                        active ? 1 : 0,
+                        message,
+                        updatedAt,
+                        String(req.coreUser.username)
+                    ]
+                });
+
+                console.log(
+                    active
+                        ? "CORENET EMERGENCY BROADCAST ACTIVATED"
+                        : "CoreNet normal programming restored"
+                );
+
+                res.json({
+                    success: true,
+                    message: active
+                        ? "Emergency broadcast activated."
+                        : "Normal programming restored.",
+                    broadcast: {
+                        active,
+                        message,
+                        updatedAt
+                    }
+                });
+
+            } catch (error) {
+                console.error("Broadcast update error:", error);
+
+                res.status(500).json({
+                    success: false,
+                    message: "Unable to update broadcast status."
+                });
+            }
+        }
+    );
+
+    // =================================================
     // PLAY GAME
     // =================================================
 
@@ -412,7 +875,7 @@ module.exports = function createGameImporter({
         try {
             const result = await db.execute({
                 sql: `
-                    SELECT html
+                    SELECT html, removed_at
                     FROM games
                     WHERE id = ?
                     LIMIT 1
@@ -424,7 +887,23 @@ module.exports = function createGameImporter({
                 return res.status(404).send("Game not found.");
             }
 
-            // Run imported game HTML in an isolated document.
+            if (result.rows[0].removed_at) {
+                return res.status(410).send(
+                    "This game is no longer available on CoreNet."
+                );
+            }
+
+            const broadcast = await db.execute(`
+                SELECT active
+                FROM broadcast_status
+                WHERE id = 1
+            `);
+
+            if (Boolean(broadcast.rows[0]?.active)) {
+                return res.status(503).send(
+                    "CoreNet programming is temporarily interrupted."
+                );
+            }
 
             res.setHeader(
                 "X-Content-Type-Options",
