@@ -11,8 +11,14 @@ const gameFrame = document.getElementById("gameFrame");
 const playerChannel = document.getElementById("playerChannel");
 const playerTitle = document.getElementById("playerTitle");
 
+const signInButton = document.getElementById("signInButton");
+
+const CORE_ACCOUNTS_URL =
+    "https://core-accounts.onrender.com";
+
 let selectedChannel = null;
 let refreshInterval = null;
+let currentUser = null;
 
 // =====================================================
 // CLOCK
@@ -51,6 +57,128 @@ function formatTime(dateString) {
         minute: "2-digit"
     });
 }
+
+// =====================================================
+// AUTHENTICATION
+// =====================================================
+
+function updateSignInButton() {
+    if (currentUser) {
+        signInButton.textContent =
+            `ACCOUNT: ${currentUser.username}`;
+        signInButton.title = "Click to sign out";
+    } else {
+        signInButton.textContent = "SIGN IN";
+        signInButton.title = "Sign in with Core Accounts";
+    }
+}
+
+async function loadCurrentUser() {
+    try {
+        const response = await fetch("/api/auth/me");
+
+        const data = await response.json();
+
+        if (data.success && data.authenticated) {
+            currentUser = data.user;
+        } else {
+            currentUser = null;
+        }
+
+        updateSignInButton();
+
+    } catch (error) {
+        console.error("Authentication check failed:", error);
+    }
+}
+
+async function completeHandoff() {
+    const params = new URLSearchParams(
+        window.location.search
+    );
+
+    const handoffToken = params.get("handoff");
+
+    if (!handoffToken) {
+        await loadCurrentUser();
+        return;
+    }
+
+    // Remove the temporary token from the address bar.
+    params.delete("handoff");
+
+    const remainingQuery = params.toString();
+
+    const cleanURL =
+        window.location.pathname +
+        (remainingQuery ? `?${remainingQuery}` : "") +
+        window.location.hash;
+
+    window.history.replaceState({}, document.title, cleanURL);
+
+    try {
+        signInButton.textContent = "SIGNING IN...";
+
+        const response = await fetch("/api/auth/handoff", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                token: handoffToken
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(
+                data.message || "Sign-in failed."
+            );
+        }
+
+        currentUser = data.user;
+        updateSignInButton();
+
+    } catch (error) {
+        console.error("Core Accounts handoff failed:", error);
+
+        currentUser = null;
+        updateSignInButton();
+
+        alert(
+            "CoreNet couldn't complete your sign-in. Please try again."
+        );
+    }
+}
+
+async function signOut() {
+    try {
+        await fetch("/api/auth/logout", {
+            method: "POST"
+        });
+
+        currentUser = null;
+        updateSignInButton();
+
+    } catch (error) {
+        console.error("Sign-out failed:", error);
+        alert("Unable to sign out. Please try again.");
+    }
+}
+
+signInButton.addEventListener("click", async () => {
+    if (currentUser) {
+        if (confirm("Sign out of CoreNet?")) {
+            await signOut();
+        }
+
+        return;
+    }
+
+    window.location.href =
+        `${CORE_ACCOUNTS_URL}/?returnTo=corenet`;
+});
 
 // =====================================================
 // LOAD CHANNEL GUIDE
@@ -260,18 +388,15 @@ document.getElementById("closePlayer").addEventListener("click", () => {
 });
 
 // =====================================================
-// SIGN IN BUTTON
-// Authentication integration comes next.
-// =====================================================
-
-document.getElementById("signInButton").addEventListener("click", () => {
-    alert("Core Accounts sign-in is coming soon!");
-});
-
-// =====================================================
 // AUTOMATIC GUIDE REFRESH
 // =====================================================
 
 loadChannels();
 
 refreshInterval = setInterval(loadChannels, 15000);
+
+// =====================================================
+// START AUTHENTICATION
+// =====================================================
+
+completeHandoff();
