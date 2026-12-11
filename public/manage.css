@@ -215,3 +215,65 @@ footer {
         flex-direction: column;
     }
 }
+textarea {
+    width: 100%;
+    padding: 14px;
+    color: white;
+    background: #080d12;
+    border: 1px solid #344c59;
+    outline: none;
+    font-family: inherit;
+    font-size: 13px;
+    resize: vertical;
+}
+
+textarea:focus {
+    border-color: #46d9e9;
+}
+
+.danger-button {
+    background: #d94b4b;
+    color: white;
+}
+
+.danger-button:hover {
+    background: #f06b6b;
+}
+
+.secondary-button {
+    background: #263c47;
+    color: white;
+}
+
+.secondary-button:hover {
+    background: #365563;
+}
+
+.emergency-active,
+.removed-label {
+    color: #ff7777;
+}
+
+.removed-label {
+    margin-top: 7px;
+    font-size: 10px;
+    font-weight: bold;
+}
+
+.game-actions button {
+    width: auto;
+    margin: 0;
+    padding: 9px 12px;
+    font-family: inherit;
+    font-size: 10px;
+    letter-spacing: 1px;
+}
+
+.delete-button {
+    background: #632b32;
+    color: white;
+}
+
+.delete-button:hover {
+    background: #a33b45;
+}
