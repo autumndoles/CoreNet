@@ -8,7 +8,7 @@ const router = express.Router();
 const MAX_PROJECT_SIZE = 40 * 1024 * 1024;
 const MAX_HTML_SIZE = 15 * 1024 * 1024;
 
-const CHANNELS = ["01", "02", "03"];
+
 
 const REMOVAL_REASONS = [
     "license",
