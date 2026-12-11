@@ -482,3 +482,31 @@ footer {
 [hidden] {
     display: none !important;
 }
+.emergency-banner {
+    margin-bottom: 15px;
+    padding: 20px;
+    background: #32171b;
+    border: 1px solid #b84a55;
+    color: #fff;
+}
+
+.emergency-banner strong {
+    display: block;
+    margin-bottom: 8px;
+    color: #ff8585;
+    letter-spacing: 2px;
+}
+
+.emergency-banner p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+.emergency-channel {
+    border-color: #b84a55;
+}
+
+.emergency-channel .program-title {
+    color: #ff8585;
+}
