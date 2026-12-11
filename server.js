@@ -65,6 +65,60 @@ async function initializeDatabase() {
             imported_by TEXT NOT NULL,
             created_at TEXT NOT NULL
         )
+        
+    // CHANNEL STORAGE
+
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS channels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )
+    `);
+
+    const defaultChannels = [
+        {
+            id: 1,
+            name: "ARCADE",
+            description: "Classic arcade action"
+        },
+        {
+            id: 2,
+            name: "ADVENTURE",
+            description: "Explore new worlds"
+        },
+        {
+            id: 3,
+            name: "CHAOS",
+            description: "Anything can happen"
+        }
+    ];
+
+    for (const channel of defaultChannels) {
+        await db.execute({
+            sql: `
+                INSERT OR IGNORE INTO channels (
+                    id,
+                    name,
+                    description,
+                    active,
+                    created_at
+                )
+                VALUES (?, ?, ?, 1, ?)
+            `,
+            args: [
+                channel.id,
+                channel.name,
+                channel.description,
+                new Date().toISOString()
+            ]
+        });
+    }
+
+    console.log("Channel database ready.");
+
     `);
 
     // DATABASE MIGRATIONS
