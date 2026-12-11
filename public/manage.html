@@ -20,6 +20,7 @@
             <p>Import and manage games across your channels.</p>
         </div>
 
+        <!-- IMPORT GAME -->
         <section class="panel">
             <div class="panel-heading">
                 <span>01 / IMPORT GAME</span>
@@ -52,16 +53,62 @@
             </div>
         </section>
 
+        <!-- GAME LIBRARY -->
         <section class="panel">
             <div class="panel-heading">
                 <span>02 / GAME LIBRARY</span>
-                <button id="refreshButton" class="small-button">
+                <button id="refreshButton" class="small-button" type="button">
                     REFRESH
                 </button>
             </div>
 
             <div id="gameList">
                 <p class="muted">Loading game library...</p>
+            </div>
+        </section>
+
+        <!-- EMERGENCY BROADCAST -->
+        <section class="panel">
+            <div class="panel-heading">
+                <span>03 / EMERGENCY BROADCAST</span>
+                <span id="emergencyStatus" class="status">
+                    STANDBY
+                </span>
+            </div>
+
+            <p class="muted">
+                Override normal programming across all three channels
+                with an emergency announcement.
+            </p>
+
+            <label for="emergencyMessage">BROADCAST MESSAGE</label>
+
+            <textarea
+                id="emergencyMessage"
+                rows="4"
+                placeholder="Enter emergency announcement..."
+            ></textarea>
+
+            <div class="game-actions">
+                <button
+                    id="activateEmergency"
+                    class="delete-button"
+                    type="button"
+                >
+                    ACTIVATE BROADCAST
+                </button>
+
+                <button
+                    id="deactivateEmergency"
+                    class="small-button"
+                    type="button"
+                >
+                    END BROADCAST
+                </button>
+            </div>
+
+            <div id="emergencyFeedback" class="message">
+                Normal programming is active.
             </div>
         </section>
 
