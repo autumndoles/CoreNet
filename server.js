@@ -67,9 +67,7 @@ async function initializeDatabase() {
         )
     `);
 
-    // ---------------------------------------------
     // DATABASE MIGRATIONS
-    // ---------------------------------------------
 
     const columns = await db.execute(
         "PRAGMA table_info(games)"
@@ -102,8 +100,29 @@ async function initializeDatabase() {
         ON games(channel)
     `);
 
+    // EMERGENCY BROADCAST STORAGE
+
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS emergency_broadcast (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            message TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+    `);
+
+    await db.execute({
+        sql: `
+            INSERT OR IGNORE INTO emergency_broadcast
+            (id, enabled, message, updated_at)
+            VALUES (1, 0, '', ?)
+        `,
+        args: [new Date().toISOString()]
+    });
+
     console.log("CoreNet database connected.");
     console.log("Games table ready.");
+    console.log("Emergency broadcast table ready.");
 }
 
 // =====================================================
@@ -128,7 +147,6 @@ const channels = [
     }
 ];
 
-// Normalize values such as "01", "1", or "01 ARCADE".
 function normalizeChannelId(value) {
     const match = String(value || "").match(/^\s*(\d+)/);
 
@@ -288,6 +306,180 @@ function getAuthenticatedUser(req) {
     const token = getCookie(req, "corenet_session");
     return verifySession(token);
 }
+
+function isAdmin(req) {
+    const user = getAuthenticatedUser(req);
+
+    return Boolean(
+        user &&
+        String(user.username).trim().toLowerCase() ===
+            CORENET_ADMIN_USERNAME
+    );
+}
+
+// =====================================================
+// EMERGENCY BROADCAST HELPERS
+// =====================================================
+
+async function getEmergencyBroadcast() {
+    const result = await db.execute(`
+        SELECT enabled, message, updated_at
+        FROM emergency_broadcast
+        WHERE id = 1
+    `);
+
+    const row = result.rows[0];
+
+    return {
+        enabled: Boolean(row && Number(row.enabled)),
+        message: String(row?.message || ""),
+        updatedAt: row?.updated_at || null
+    };
+}
+
+// =====================================================
+// ADMIN: EMERGENCY BROADCAST
+// =====================================================
+
+app.get("/api/emergency", async (req, res) => {
+    try {
+        res.json({
+            success: true,
+            emergencyBroadcast: await getEmergencyBroadcast()
+        });
+    } catch (error) {
+        console.error("Emergency status error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to load emergency broadcast status."
+        });
+    }
+});
+
+app.post("/api/admin/emergency", async (req, res) => {
+    try {
+        if (!isAdmin(req)) {
+            return res.status(403).json({
+                success: false,
+                message: "Administrator access required."
+            });
+        }
+
+        const { enabled, message } = req.body || {};
+
+        if (typeof enabled !== "boolean") {
+            return res.status(400).json({
+                success: false,
+                message: "A valid enabled value is required."
+            });
+        }
+
+        if (typeof message !== "string") {
+            return res.status(400).json({
+                success: false,
+                message: "A broadcast message is required."
+            });
+        }
+
+        const cleanMessage = message.trim();
+
+        if (cleanMessage.length > 500) {
+            return res.status(400).json({
+                success: false,
+                message: "Broadcast messages cannot exceed 500 characters."
+            });
+        }
+
+        if (enabled && !cleanMessage) {
+            return res.status(400).json({
+                success: false,
+                message: "Enter a message before activating the broadcast."
+            });
+        }
+
+        const updatedAt = new Date().toISOString();
+
+        await db.execute({
+            sql: `
+                UPDATE emergency_broadcast
+                SET enabled = ?, message = ?, updated_at = ?
+                WHERE id = 1
+            `,
+            args: [
+                enabled ? 1 : 0,
+                cleanMessage,
+                updatedAt
+            ]
+        });
+
+        res.json({
+            success: true,
+            emergencyBroadcast: {
+                enabled,
+                message: cleanMessage,
+                updatedAt
+            }
+        });
+
+    } catch (error) {
+        console.error("Emergency broadcast update error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to update emergency broadcast."
+        });
+    }
+});
+
+// =====================================================
+// ADMIN: PERMANENT GAME DELETION
+// =====================================================
+
+app.delete("/api/import/games/:id", async (req, res) => {
+    try {
+        if (!isAdmin(req)) {
+            return res.status(403).json({
+                success: false,
+                message: "Administrator access required."
+            });
+        }
+
+        const gameId = String(req.params.id || "").trim();
+
+        if (!gameId) {
+            return res.status(400).json({
+                success: false,
+                message: "A game ID is required."
+            });
+        }
+
+        const result = await db.execute({
+            sql: "DELETE FROM games WHERE id = ?",
+            args: [gameId]
+        });
+
+        if (Number(result.rowsAffected) === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Game not found."
+            });
+        }
+
+        res.json({
+            success: true,
+            message: "Game permanently deleted."
+        });
+
+    } catch (error) {
+        console.error("Permanent game deletion error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to permanently delete this game."
+        });
+    }
+});
 
 // =====================================================
 // GAME IMPORTER
@@ -478,7 +670,14 @@ app.get("/api/health", (req, res) => {
 app.get("/api/channels", async (req, res) => {
     try {
         const now = Date.now();
-        const gamesByChannel = await getGamesForChannels();
+
+        const [
+            gamesByChannel,
+            emergencyBroadcast
+        ] = await Promise.all([
+            getGamesForChannels(),
+            getEmergencyBroadcast()
+        ]);
 
         const result = channels.map(channel => ({
             id: channel.id,
@@ -495,6 +694,7 @@ app.get("/api/channels", async (req, res) => {
             success: true,
             serverTime: new Date(now).toISOString(),
             rotationMinutes: ROTATION_LENGTH / 60000,
+            emergencyBroadcast,
             channels: result
         });
 
@@ -527,10 +727,17 @@ app.get("/api/channels/:id", async (req, res) => {
             });
         }
 
-        const gamesByChannel = await getGamesForChannels();
+        const [
+            gamesByChannel,
+            emergencyBroadcast
+        ] = await Promise.all([
+            getGamesForChannels(),
+            getEmergencyBroadcast()
+        ]);
 
         res.json({
             success: true,
+            emergencyBroadcast,
             channel: {
                 id: channel.id,
                 name: channel.name,
@@ -583,6 +790,8 @@ async function startServer() {
             console.log("Dynamic game lineup: enabled");
             console.log(`Admin account: ${CORENET_ADMIN_USERNAME}`);
             console.log("Soft game removal: enabled");
+            console.log("Permanent game deletion: enabled");
+            console.log("Emergency broadcast: enabled");
             console.log("API: /api/health");
             console.log("API: /api/channels");
             console.log("--------------------------------");
