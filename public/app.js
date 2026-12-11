@@ -21,6 +21,11 @@ let refreshInterval = null;
 let currentUser = null;
 let activeGameId = null;
 
+let emergencyBroadcast = {
+    enabled: false,
+    message: ""
+};
+
 // =====================================================
 // CLOCK
 // =====================================================
@@ -181,12 +186,58 @@ signInButton.addEventListener("click", async () => {
 });
 
 // =====================================================
+// EMERGENCY BROADCAST DISPLAY
+// =====================================================
+
+function updateEmergencyBanner() {
+    let banner = document.getElementById("emergencyBanner");
+
+    if (!emergencyBroadcast.enabled) {
+        if (banner) {
+            banner.remove();
+        }
+
+        return;
+    }
+
+    if (!banner) {
+        banner = document.createElement("div");
+        banner.id = "emergencyBanner";
+        banner.className = "emergency-banner";
+
+        channelList.before(banner);
+    }
+
+    banner.textContent =
+        `EMERGENCY BROADCAST: ${emergencyBroadcast.message}`;
+}
+
+function showEmergencyBroadcast(message) {
+    activeGameId = null;
+
+    gameFrame.hidden = true;
+    gameFrame.src = "about:blank";
+
+    playerPlaceholder.hidden = false;
+
+    playerTitle.textContent = "EMERGENCY BROADCAST";
+
+    playerPlaceholder.querySelector("h3").textContent =
+        "EMERGENCY BROADCAST";
+
+    playerPlaceholder.querySelector("p").textContent =
+        message || "PLEASE STAND BY FOR FURTHER INFORMATION.";
+}
+
+// =====================================================
 // LOAD CHANNEL GUIDE
 // =====================================================
 
 async function loadChannels() {
     try {
-        const response = await fetch("/api/channels");
+        const response = await fetch("/api/channels", {
+            credentials: "same-origin"
+        });
 
         if (!response.ok) {
             throw new Error("Unable to load channels.");
@@ -198,6 +249,12 @@ async function loadChannels() {
             throw new Error("Invalid channel response.");
         }
 
+        emergencyBroadcast = data.emergencyBroadcast || {
+            enabled: false,
+            message: ""
+        };
+
+        updateEmergencyBanner();
         renderChannels(data.channels);
 
         if (selectedChannel !== null) {
@@ -227,7 +284,7 @@ async function loadChannels() {
 // =====================================================
 
 function renderChannels(channels) {
-    if (!channels.length) {
+    if (!channels || !channels.length) {
         channelList.innerHTML = `
             <div class="loading">
                 NO CHANNELS AVAILABLE.
@@ -237,10 +294,20 @@ function renderChannels(channels) {
     }
 
     channelList.innerHTML = channels.map(channel => {
-        const program = channel.currentProgram;
+        const originalProgram = channel.currentProgram;
+
+        const program = emergencyBroadcast.enabled
+            ? {
+                title: "EMERGENCY BROADCAST",
+                endsAt: null,
+                nextGame: emergencyBroadcast.message
+            }
+            : originalProgram;
 
         return `
-            <div class="channel-row">
+            <div class="channel-row ${
+                emergencyBroadcast.enabled ? "emergency-channel" : ""
+            }">
                 <div class="channel-number">
                     <span class="number">
                         ${String(channel.id).padStart(2, "0")}
@@ -263,7 +330,11 @@ function renderChannels(channels) {
                     </div>
 
                     <div class="program-time">
-                        UNTIL ${formatTime(program.endsAt)}
+                        ${
+                            emergencyBroadcast.enabled
+                                ? "SPECIAL ANNOUNCEMENT"
+                                : `UNTIL ${formatTime(program.endsAt)}`
+                        }
                     </div>
                 </div>
 
@@ -357,6 +428,11 @@ gameFrame.addEventListener("error", () => {
 });
 
 function syncPlayerProgram(channel) {
+    if (emergencyBroadcast.enabled) {
+        showEmergencyBroadcast(emergencyBroadcast.message);
+        return;
+    }
+
     playProgram(channel.currentProgram);
 }
 
@@ -366,7 +442,9 @@ function syncPlayerProgram(channel) {
 
 async function tuneChannel(channelId) {
     try {
-        const response = await fetch(`/api/channels/${channelId}`);
+        const response = await fetch(`/api/channels/${channelId}`, {
+            credentials: "same-origin"
+        });
 
         if (!response.ok) {
             throw new Error("Channel unavailable.");
@@ -378,10 +456,17 @@ async function tuneChannel(channelId) {
             throw new Error("Channel unavailable.");
         }
 
+        emergencyBroadcast = data.emergencyBroadcast || {
+            enabled: false,
+            message: ""
+        };
+
+        updateEmergencyBanner();
+
         selectedChannel = channelId;
 
         updatePlayerInformation(data.channel);
-        playProgram(data.channel.currentProgram);
+        syncPlayerProgram(data.channel);
 
         playerSection.scrollIntoView({
             behavior: "smooth",
@@ -402,8 +487,9 @@ function updatePlayerInformation(channel) {
     playerChannel.textContent =
         `${String(channel.id).padStart(2, "0")} - ${channel.name}`;
 
-    playerTitle.textContent =
-        channel.currentProgram.title;
+    playerTitle.textContent = emergencyBroadcast.enabled
+        ? "EMERGENCY BROADCAST"
+        : channel.currentProgram.title;
 }
 
 // =====================================================
