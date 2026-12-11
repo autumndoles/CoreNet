@@ -866,7 +866,43 @@ module.exports = function createGameImporter({
             }
         }
     );
+// =============================================
+// PERMANENTLY DELETE GAME (ADMIN ONLY)
+// =============================================
 
+router.delete("/games/:id", requireAdmin, async (req, res) => {
+    try {
+        const result = await db.execute({
+            sql: `
+                DELETE FROM games
+                WHERE id = ?
+            `,
+            args: [req.params.id]
+        });
+
+        if (Number(result.rowsAffected) === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Game not found."
+            });
+        }
+
+        console.log(`Game permanently deleted: ${req.params.id}`);
+
+        res.json({
+            success: true,
+            message: "Game permanently deleted."
+        });
+
+    } catch (error) {
+        console.error("Permanent game deletion error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to delete game."
+        });
+    }
+});
     // =================================================
     // PLAY GAME
     // =================================================
