@@ -179,27 +179,25 @@ async function initializeDatabase() {
     console.log("Emergency broadcast table ready.");
 }
 
+
 // =====================================================
 // CHANNEL DEFINITIONS
 // =====================================================
 
-const channels = [
-    {
-        id: 1,
-        name: "ARCADE",
-        description: "Classic arcade action"
-    },
-    {
-        id: 2,
-        name: "ADVENTURE",
-        description: "Explore new worlds"
-    },
-    {
-        id: 3,
-        name: "CHAOS",
-        description: "Anything can happen"
-    }
-];
+async function getActiveChannels() {
+    const result = await db.execute(`
+        SELECT id, name, description
+        FROM channels
+        WHERE active = 1
+        ORDER BY id ASC
+    `);
+
+    return result.rows.map(row => ({
+        id: Number(row.id),
+        name: String(row.name),
+        description: String(row.description || "")
+    }));
+}
 
 function normalizeChannelId(value) {
     const match = String(value || "").match(/^\s*(\d+)/);
@@ -213,13 +211,40 @@ function normalizeChannelId(value) {
 // LOAD ACTIVE GAMES FROM TURSO
 // =====================================================
 
-async function getGamesForChannels() {
+async function getGamesForChannels(channels) {
     const result = await db.execute(`
         SELECT id, title, channel
         FROM games
         WHERE removed_at IS NULL
         ORDER BY created_at ASC
     `);
+
+    const gamesByChannel = new Map();
+
+    for (const channel of channels) {
+        gamesByChannel.set(channel.id, []);
+    }
+
+    for (const row of result.rows) {
+        const channelId = normalizeChannelId(row.channel);
+
+        if (!gamesByChannel.has(channelId)) {
+            continue;
+        }
+
+        gamesByChannel.get(channelId).push({
+            id: String(row.id),
+            title: String(row.title),
+            url:
+                "/api/import/games/" +
+                encodeURIComponent(String(row.id)) +
+                "/play"
+        });
+    }
+
+    return gamesByChannel;
+}
+
 
     const gamesByChannel = new Map();
 
@@ -551,6 +576,21 @@ app.use(
 );
 
 // =====================================================
+// CHANNEL MANAGER
+// =====================================================
+
+const createChannelManager = require("./channel-manager");
+
+app.use(
+    "/api/admin/channels",
+    createChannelManager({
+        db,
+        getAuthenticatedUser,
+        adminUsername: CORENET_ADMIN_USERNAME
+    })
+);
+
+// =====================================================
 // SCHEDULE ENGINE
 // =====================================================
 
@@ -717,6 +757,7 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+
 // =====================================================
 // API: CHANNEL GUIDE
 // =====================================================
@@ -726,12 +767,14 @@ app.get("/api/channels", async (req, res) => {
         const now = Date.now();
 
         const [
-            gamesByChannel,
+            channels,
             emergencyBroadcast
         ] = await Promise.all([
-            getGamesForChannels(),
+            getActiveChannels(),
             getEmergencyBroadcast()
         ]);
+
+        const gamesByChannel = await getGamesForChannels(channels);
 
         const result = channels.map(channel => ({
             id: channel.id,
@@ -770,6 +813,8 @@ app.get("/api/channels/:id", async (req, res) => {
     try {
         const channelId = Number(req.params.id);
 
+        const channels = await getActiveChannels();
+
         const channel = channels.find(
             item => item.id === channelId
         );
@@ -785,7 +830,7 @@ app.get("/api/channels/:id", async (req, res) => {
             gamesByChannel,
             emergencyBroadcast
         ] = await Promise.all([
-            getGamesForChannels(),
+            getGamesForChannels(channels),
             getEmergencyBroadcast()
         ]);
 
